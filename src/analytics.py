@@ -1,8 +1,48 @@
-"""統計分析、效率分數與個人化複習建議模組（功能 6–12）。"""
+"""統計分析、效率分數、個人化建議與分數趨勢預測模組（功能 6–12 + pandas + 預測）。"""
 
 from collections import Counter, defaultdict
 from datetime import date, datetime
 from typing import Any
+
+try:
+    import pandas as pd  # type: ignore
+
+    HAS_PANDAS = True
+except ImportError:
+    pd = None  # type: ignore
+    HAS_PANDAS = False
+
+
+def records_to_dataframe(records: list[dict[str, Any]]):
+    """將學習紀錄清單轉換為 pandas DataFrame（若未安裝 pandas 則拋出 RuntimeError）。"""
+    if not HAS_PANDAS:
+        raise RuntimeError("尚未安裝 pandas，無法建立 DataFrame。")
+
+    columns = [
+        "record_id",
+        "date",
+        "subject",
+        "topic",
+        "study_minutes",
+        "quiz_score",
+        "focus_level",
+        "difficulty",
+        "note",
+        "created_at",
+        "updated_at",
+    ]
+    if not records:
+        return pd.DataFrame(columns=columns)
+
+    df = pd.DataFrame(records)
+    for col in columns:
+        if col not in df.columns:
+            df[col] = None
+    df["study_minutes"] = pd.to_numeric(df["study_minutes"], errors="coerce")
+    df["quiz_score"] = pd.to_numeric(df["quiz_score"], errors="coerce")
+    df["focus_level"] = pd.to_numeric(df["focus_level"], errors="coerce")
+    df["difficulty"] = pd.to_numeric(df["difficulty"], errors="coerce")
+    return df
 
 
 def _mean(values: list[float]) -> float | None:
@@ -23,7 +63,7 @@ def calculate_efficiency_score(
 ) -> float:
     """計算學習效率分數（0–100）。
 
-    當缺少測驗分數時採用「策略 B：調整權重」：
+    缺少測驗分數時採用「策略 B：調整權重」：
       efficiency_score = 0.6 * F + 0.4 * (100 - D)
     有測驗分數時：
       efficiency_score = 0.5 * Q + 0.3 * F + 0.2 * (100 - D)
@@ -39,7 +79,7 @@ def calculate_efficiency_score(
 
 
 def calculate_overall_summary(records: list[dict[str, Any]]) -> dict[str, Any]:
-    """功能 6：計算整體學習摘要。"""
+    """功能 6：計算整體學習摘要（優先使用 pandas DataFrame 聚合）。"""
     if not records:
         return {
             "total_records": 0,
@@ -53,22 +93,43 @@ def calculate_overall_summary(records: list[dict[str, Any]]) -> dict[str, Any]:
             "top_topic": None,
         }
 
+    if HAS_PANDAS:
+        df = records_to_dataframe(records)
+        total_minutes = int(df["study_minutes"].sum())
+        avg_minutes = round(float(df["study_minutes"].mean()), 2)
+        study_days = int(df["date"].nunique())
+        valid_scores = df["quiz_score"].dropna()
+        avg_quiz_score = round(float(valid_scores.mean()), 2) if not valid_scores.empty else None
+        avg_focus = round(float(df["focus_level"].mean()), 2)
+        avg_difficulty = round(float(df["difficulty"].mean()), 2)
+        top_subject = str(df.groupby("subject")["study_minutes"].sum().idxmax())
+        topic_keys = df["subject"] + " - " + df["topic"]
+        top_topic = str(topic_keys.value_counts().idxmax())
+        return {
+            "total_records": len(df),
+            "total_minutes": total_minutes,
+            "avg_minutes": avg_minutes,
+            "study_days": study_days,
+            "avg_quiz_score": avg_quiz_score,
+            "avg_focus": avg_focus,
+            "avg_difficulty": avg_difficulty,
+            "top_subject": top_subject,
+            "top_topic": top_topic,
+        }
+
     total_minutes = sum(r["study_minutes"] for r in records)
     avg_minutes = round(total_minutes / len(records), 2)
     study_days = len({r["date"] for r in records})
-
     quiz_scores = [r["quiz_score"] for r in records if r.get("quiz_score") is not None]
     avg_quiz_score = _mean(quiz_scores)
     avg_focus = _mean([float(r["focus_level"]) for r in records]) or 0.0
     avg_difficulty = _mean([float(r["difficulty"]) for r in records]) or 0.0
 
-    # 最常學習科目（依總學習分鐘數）
     subject_minutes: dict[str, int] = defaultdict(int)
     for r in records:
         subject_minutes[r["subject"]] += r["study_minutes"]
     top_subject = max(subject_minutes.items(), key=lambda kv: kv[1])[0]
 
-    # 最常學習主題（依出現次數）
     topic_counts = Counter(f"{r['subject']} - {r['topic']}" for r in records)
     top_topic = topic_counts.most_common(1)[0][0]
 
@@ -86,12 +147,37 @@ def calculate_overall_summary(records: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def analyze_by_subject(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """功能 7：依科目統計分析。"""
+    """功能 7：依科目統計分析（優先使用 pandas groupby）。"""
+    if not records:
+        return []
+
+    if HAS_PANDAS:
+        df = records_to_dataframe(records)
+        results: list[dict[str, Any]] = []
+        for subject, grp in df.groupby("subject"):
+            valid_scores = grp["quiz_score"].dropna()
+            results.append(
+                {
+                    "subject": str(subject),
+                    "total_minutes": int(grp["study_minutes"].sum()),
+                    "session_count": int(len(grp)),
+                    "avg_minutes": round(float(grp["study_minutes"].mean()), 2),
+                    "avg_quiz_score": (
+                        round(float(valid_scores.mean()), 2) if not valid_scores.empty else None
+                    ),
+                    "avg_focus": round(float(grp["focus_level"].mean()), 2),
+                    "avg_difficulty": round(float(grp["difficulty"].mean()), 2),
+                    "last_study_date": str(grp["date"].max()),
+                }
+            )
+        results.sort(key=lambda x: x["total_minutes"], reverse=True)
+        return results
+
     grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for r in records:
         grouped[r["subject"]].append(r)
 
-    results: list[dict[str, Any]] = []
+    results = []
     for subject, items in grouped.items():
         total_minutes = sum(r["study_minutes"] for r in items)
         scores = [r["quiz_score"] for r in items if r.get("quiz_score") is not None]
@@ -117,6 +203,9 @@ def analyze_by_topic(
     reference_date: date | None = None,
 ) -> list[dict[str, Any]]:
     """功能 8–10 & 12：依 subject + topic 分析主題表現、複習狀態與優先級分數。"""
+    if not records:
+        return []
+
     ref = reference_date or date.today()
     grouped: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for r in records:
@@ -279,3 +368,82 @@ def generate_review_suggestions(
         )
 
     return suggestions
+
+
+def predict_score_trend(
+    records: list[dict[str, Any]],
+    subject: str | None = None,
+) -> dict[str, Any]:
+    """挑戰版功能：簡單的分數趨勢預測（最小平方法線性回歸）。
+
+    依時間先後對測驗分數擬合 y = slope * x + intercept（x = 1..n），
+    預測下一次（x = n + 1）測驗分數並限制在 0–100 區間。
+    """
+    filtered = [
+        r
+        for r in records
+        if r.get("quiz_score") is not None
+        and (not subject or r["subject"].lower() == subject.strip().lower())
+    ]
+    filtered.sort(key=lambda r: (r["date"], r.get("record_id", 0)))
+
+    scope_label = subject.strip() if subject else "全部科目"
+    n = len(filtered)
+    if n < 2:
+        return {
+            "available": False,
+            "scope": scope_label,
+            "count": n,
+            "message": f"「{scope_label}」至少需要 2 筆含測驗分數的紀錄才能進行趨勢預測（目前僅 {n} 筆）。",
+        }
+
+    xs = [float(i + 1) for i in range(n)]
+    ys = [float(r["quiz_score"]) for r in filtered]
+
+    mean_x = sum(xs) / n
+    mean_y = sum(ys) / n
+    ss_xx = sum((x - mean_x) ** 2 for x in xs)
+    ss_xy = sum((x - mean_x) * (y - mean_y) for x, y in zip(xs, ys))
+
+    slope = ss_xy / ss_xx if ss_xx != 0 else 0.0
+    intercept = mean_y - slope * mean_x
+
+    fitted = [round(slope * x + intercept, 2) for x in xs]
+    ss_tot = sum((y - mean_y) ** 2 for y in ys)
+    ss_res = sum((y - yhat) ** 2 for y, yhat in zip(ys, fitted))
+    r_squared = round(1.0 - (ss_res / ss_tot), 4) if ss_tot > 0 else 1.0
+
+    raw_next = slope * (n + 1) + intercept
+    predicted_next = round(max(0.0, min(100.0, raw_next)), 2)
+
+    if slope > 0.5:
+        trend = "上升趨勢（進步中）"
+    elif slope < -0.5:
+        trend = "下降趨勢（建議加強複習）"
+    else:
+        trend = "持平穩定"
+
+    points = [
+        {
+            "index": i + 1,
+            "date": r["date"],
+            "subject": r["subject"],
+            "topic": r["topic"],
+            "score": float(r["quiz_score"]),
+            "fitted": fitted[i],
+        }
+        for i, r in enumerate(filtered)
+    ]
+
+    return {
+        "available": True,
+        "scope": scope_label,
+        "count": n,
+        "slope": round(slope, 2),
+        "intercept": round(intercept, 2),
+        "r_squared": r_squared,
+        "predicted_next_score": predicted_next,
+        "trend": trend,
+        "points": points,
+        "note": "此預測採用簡單線性回歸，僅供學習趨勢參考，不代表正式成績預測。",
+    }

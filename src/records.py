@@ -1,4 +1,4 @@
-"""學習紀錄核心操作：新增、查詢/篩選、刪除（功能 1、4、5）。"""
+"""學習紀錄核心操作：新增、查詢/篩選、修改、刪除（功能 1、4、5）。"""
 
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -45,6 +45,44 @@ def find_record_by_id(
         if rec.get("record_id") == record_id:
             return rec
     return None
+
+
+def update_study_record(
+    records: list[dict[str, Any]],
+    record_id: int,
+    updates: dict[str, Any],
+) -> dict[str, Any]:
+    """功能 5：依 record_id 修改紀錄，修改後重新驗證並更新 updated_at。"""
+    target = find_record_by_id(records, record_id)
+    if target is None:
+        raise LookupError(f"找不到編號為 {record_id} 的紀錄。")
+
+    editable_fields = (
+        "date",
+        "subject",
+        "topic",
+        "study_minutes",
+        "quiz_score",
+        "focus_level",
+        "difficulty",
+        "note",
+    )
+    candidate = dict(target)
+    for field in editable_fields:
+        if field in updates:
+            candidate[field] = updates[field]
+
+    is_valid, errors, cleaned = validate_study_record(candidate)
+    if not is_valid or cleaned is None:
+        raise ValueError("\n".join(errors))
+
+    cleaned["record_id"] = target["record_id"]
+    cleaned["created_at"] = target.get("created_at", _now_str())
+    cleaned["updated_at"] = _now_str()
+
+    target.clear()
+    target.update(cleaned)
+    return target
 
 
 def delete_study_record(

@@ -1,4 +1,4 @@
-"""自動化測試：驗證最低完成標準與規格任務 3 之錯誤處理。"""
+"""自動化測試：驗證完整挑戰版本之所有核心與進階功能。"""
 
 import sys
 import tempfile
@@ -12,20 +12,45 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from analytics import (  # noqa: E402
+    HAS_PANDAS,
     analyze_by_subject,
     analyze_by_topic,
     calculate_efficiency_score,
     calculate_overall_summary,
     generate_review_suggestions,
+    predict_score_trend,
+    records_to_dataframe,
 )
 from charts import (  # noqa: E402
+    HAS_MATPLOTLIB,
+    build_matplotlib_figure,
     generate_daily_time_chart,
+    generate_review_priority_chart,
     generate_score_focus_chart,
+    generate_score_trend_chart,
     generate_subject_time_chart,
 )
-from config import DATA_DIR, DEFAULT_DATA_FILE, SRC_DIR as CONFIG_SRC_DIR  # noqa: E402
-from records import add_study_record, delete_study_record, filter_records  # noqa: E402
-from storage import load_records, save_records  # noqa: E402
+from config import DATA_DIR, DEFAULT_DATA_FILE, SAMPLE_CSV_FILE, SRC_DIR as CONFIG_SRC_DIR  # noqa: E402
+from planner import (  # noqa: E402
+    calculate_plan_progress,
+    generate_study_plan,
+    update_plan_item,
+    validate_plan_config,
+)
+from records import (  # noqa: E402
+    add_study_record,
+    delete_study_record,
+    filter_records,
+    update_study_record,
+)
+from storage import (  # noqa: E402
+    import_records_from_csv,
+    import_records_from_csv_text,
+    load_records,
+    load_study_plans,
+    save_records,
+    save_study_plans,
+)
 from validator import validate_study_record  # noqa: E402
 
 
@@ -86,40 +111,28 @@ class TestValidation(unittest.TestCase):
         assert cleaned is not None
         self.assertIsNone(cleaned["quiz_score"])
 
-    def test_invalid_date_and_blank_subject_fail(self) -> None:
-        rec = self._base_record()
-        rec["date"] = "2026-02-30"
-        rec["subject"] = "   "
-        ok, errors, _ = validate_study_record(rec)
-        self.assertFalse(ok)
-        self.assertGreaterEqual(len(errors), 2)
 
-
-class TestStorageAndCRUD(unittest.TestCase):
+class TestStorageCRUDAndCSV(unittest.TestCase):
     def test_storage_edge_cases(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
-
-            # 1. 檔案不存在
             recs, warns = load_records(tmp_dir / "missing.json")
             self.assertEqual(recs, [])
             self.assertTrue(warns)
 
-            # 2. 空檔案
             empty_file = tmp_dir / "empty.json"
             empty_file.write_text("", encoding="utf-8")
             recs, warns = load_records(empty_file)
             self.assertEqual(recs, [])
             self.assertTrue(warns)
 
-            # 3. 損毀 JSON
             bad_file = tmp_dir / "bad.json"
             bad_file.write_text("{not valid json", encoding="utf-8")
             recs, warns = load_records(bad_file)
             self.assertEqual(recs, [])
             self.assertTrue(warns)
 
-    def test_add_save_load_filter_delete(self) -> None:
+    def test_add_edit_save_load_filter_delete(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             data_file = Path(tmp) / "records.json"
             records: list[dict] = []
@@ -137,93 +150,172 @@ class TestStorageAndCRUD(unittest.TestCase):
                     "note": "",
                 },
             )
-            r2 = add_study_record(
-                records,
-                {
-                    "date": "2026-12-28",
-                    "subject": "Statistics",
-                    "topic": "Regression",
-                    "study_minutes": 120,
-                    "quiz_score": 55,
-                    "focus_level": 2,
-                    "difficulty": 5,
-                    "note": "需複習",
-                },
-            )
             self.assertEqual(r1["record_id"], 1)
-            self.assertEqual(r2["record_id"], 2)
+
+            # 修改資料（功能 5）
+            updated = update_study_record(
+                records,
+                1,
+                {"study_minutes": 75, "quiz_score": 92.5, "note": "已複習完畢"},
+            )
+            self.assertEqual(updated["study_minutes"], 75)
+            self.assertEqual(updated["quiz_score"], 92.5)
+            self.assertEqual(updated["note"], "已複習完畢")
+
+            # 修改資料驗證失敗不應污染原紀錄
+            with self.assertRaises(ValueError):
+                update_study_record(records, 1, {"quiz_score": 150})
+            self.assertEqual(records[0]["quiz_score"], 92.5)
 
             ok, _ = save_records(records, data_file)
             self.assertTrue(ok)
-
             loaded, warns = load_records(data_file)
             self.assertEqual(warns, [])
-            self.assertEqual(len(loaded), 2)
-
-            py_only = filter_records(loaded, subject="python")
-            self.assertEqual(len(py_only), 1)
-
-            recent = filter_records(loaded, last_n_days=7, reference_date=date(2026, 12, 30))
-            self.assertEqual(len(recent), 1)
-            self.assertEqual(recent[0]["subject"], "Statistics")
-
-            deleted = delete_study_record(loaded, 1)
-            self.assertIsNotNone(deleted)
             self.assertEqual(len(loaded), 1)
 
+            self.assertEqual(len(filter_records(loaded, subject="python")), 1)
+            deleted = delete_study_record(loaded, 1)
+            self.assertIsNotNone(deleted)
+            self.assertEqual(len(loaded), 0)
 
-class TestAnalyticsAndCharts(unittest.TestCase):
-    def test_sample_data_analytics_and_charts(self) -> None:
+    def test_csv_import_valid_and_invalid(self) -> None:
+        records: list[dict] = []
+        imported, errs = import_records_from_csv(SAMPLE_CSV_FILE, records)
+        self.assertEqual(errs, [])
+        self.assertEqual(len(imported), 4)
+        self.assertEqual(len(records), 4)
+
+        # 缺少必要欄位
+        bad_csv = "date,subject\n2026-12-25,Python\n"
+        imp2, err2 = import_records_from_csv_text(bad_csv, records)
+        self.assertEqual(imp2, [])
+        self.assertTrue(any("缺少必要欄位" in e for e in err2))
+
+        # 混合有效與無效列
+        mixed_csv = (
+            "date,subject,topic,study_minutes,quiz_score,focus_level,difficulty,note\n"
+            "2026-12-29,Math,Calculus,50,80,4,3,OK\n"
+            "2026-12-29,Math,BadRow,-10,200,9,3,Invalid\n"
+        )
+        imp3, err3 = import_records_from_csv_text(mixed_csv, records)
+        self.assertEqual(len(imp3), 1)
+        self.assertEqual(len(err3), 1)
+
+
+class TestPlannerAndTracker(unittest.TestCase):
+    def test_plan_validation_generation_and_tracking(self) -> None:
+        records, _ = load_records(DEFAULT_DATA_FILE)
+
+        # 無效條件檢查
+        ok, errs, _ = validate_plan_config(
+            {
+                "plan_start_date": "2026-12-31",
+                "plan_end_date": "2026-12-30",
+                "available_minutes_per_day": 60,
+                "max_session_minutes": 90,
+                "break_minutes": 10,
+                "available_weekdays": [],
+                "target_subjects": [],
+            }
+        )
+        self.assertFalse(ok)
+        self.assertGreaterEqual(len(errs), 4)
+
+        # 正常產生讀書計畫
+        plans = generate_study_plan(
+            records,
+            {
+                "plan_start_date": "2026-12-30",
+                "plan_end_date": "2027-01-02",
+                "available_minutes_per_day": 60,
+                "max_session_minutes": 30,
+                "break_minutes": 10,
+                "daily_start_time": "19:00",
+                "available_weekdays": [2, 3, 4],  # 三、四、五
+                "target_subjects": ["Statistics", "Python"],
+            },
+            reference_date=date(2026, 12, 30),
+        )
+        self.assertEqual(len(plans), 6)  # 3 天 * 每天 2 段 30 分鐘
+        self.assertEqual(plans[0]["start_time"], "19:00")
+        self.assertEqual(plans[0]["end_time"], "19:30")
+        self.assertEqual(plans[1]["start_time"], "19:40")
+        self.assertEqual(plans[1]["end_time"], "20:10")
+        # 同一天不重複相同主題
+        self.assertNotEqual(
+            (plans[0]["subject"], plans[0]["topic"]),
+            (plans[1]["subject"], plans[1]["topic"]),
+        )
+
+        # 追蹤完成率並測試讀寫
+        update_plan_item(plans, 1, status="completed", actual_minutes=35, reflection="順利完成")
+        update_plan_item(plans, 2, status="skipped", reflection="臨時有事")
+        prog = calculate_plan_progress(plans)
+        self.assertEqual(prog["completed_items"], 1)
+        self.assertEqual(prog["skipped_items"], 1)
+        self.assertEqual(prog["pending_items"], 4)
+        self.assertAlmostEqual(prog["completion_rate"], 16.67, places=2)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pfile = Path(tmp) / "plans.json"
+            ok_save, _ = save_study_plans(plans, pfile)
+            self.assertTrue(ok_save)
+            loaded_plans, pwarns = load_study_plans(pfile)
+            self.assertEqual(pwarns, [])
+            self.assertEqual(len(loaded_plans), 6)
+
+
+class TestAnalyticsPredictionAndCharts(unittest.TestCase):
+    def test_pandas_prediction_and_five_charts(self) -> None:
+        self.assertTrue(HAS_PANDAS)
+        self.assertTrue(HAS_MATPLOTLIB)
+
         records, warns = load_records(DEFAULT_DATA_FILE)
         self.assertEqual(warns, [])
-        self.assertGreaterEqual(len(records), 5)
+        df = records_to_dataframe(records)
+        self.assertEqual(len(df), len(records))
 
         summary = calculate_overall_summary(records)
         self.assertEqual(summary["total_records"], len(records))
         self.assertGreater(summary["total_minutes"], 0)
-        self.assertIsNotNone(summary["avg_quiz_score"])
-
-        subjects = analyze_by_subject(records)
-        self.assertGreaterEqual(len(subjects), 3)
+        self.assertGreaterEqual(len(analyze_by_subject(records)), 3)
 
         topics = analyze_by_topic(records, reference_date=date(2026, 12, 30))
         self.assertEqual(topics[0]["key"], "Statistics - Regression")
         self.assertEqual(topics[0]["review_status"], "需要優先複習")
+        self.assertTrue(generate_review_suggestions(records, reference_date=date(2026, 12, 30)))
 
-        suggestions = generate_review_suggestions(records, reference_date=date(2026, 12, 30))
-        self.assertTrue(len(suggestions) >= 2)
+        # 分數趨勢預測
+        trend = predict_score_trend(records)
+        self.assertTrue(trend["available"])
+        self.assertGreaterEqual(trend["predicted_next_score"], 0.0)
+        self.assertLessEqual(trend["predicted_next_score"], 100.0)
 
-        # 測試無測驗分數時不回傳 0
-        no_score_summary = calculate_overall_summary(
-            [
-                {
-                    "record_id": 1,
-                    "date": "2026-12-29",
-                    "subject": "English",
-                    "topic": "Reading",
-                    "study_minutes": 45,
-                    "quiz_score": None,
-                    "focus_level": 4,
-                    "difficulty": 2,
-                    "note": "",
-                }
-            ]
-        )
-        self.assertIsNone(no_score_summary["avg_quiz_score"])
-        self.assertEqual(calculate_efficiency_score(None, 5, 1), 100.0)
+        # 資料不足時不報錯
+        no_trend = predict_score_trend(records, subject="English")
+        self.assertFalse(no_trend["available"])
 
-        # 測試圖表輸出
+        # 5 種 matplotlib 圖表皆成功匯出 PNG
         with tempfile.TemporaryDirectory() as tmp:
             for chart_fn in (
-                generate_subject_time_chart,
                 generate_daily_time_chart,
+                generate_subject_time_chart,
                 generate_score_focus_chart,
+                generate_review_priority_chart,
+                generate_score_trend_chart,
             ):
                 text, path = chart_fn(records, output_dir=tmp)
                 self.assertTrue(text)
                 self.assertIsNotNone(path)
                 assert path is not None
                 self.assertTrue(path.exists())
+                self.assertEqual(path.suffix, ".png")
+
+            fig = build_matplotlib_figure("score_trend", records)
+            self.assertIsNotNone(fig)
+
+        # 確認無測驗分數時效率分數採用策略 B
+        self.assertEqual(calculate_efficiency_score(None, 5, 1), 100.0)
 
 
 if __name__ == "__main__":

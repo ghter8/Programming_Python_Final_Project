@@ -1,0 +1,5 @@
+date,subject,topic,study_minutes,quiz_score,focus_level,difficulty,note
+2026-12-23,Python,Data Structures,80,76,4,3,複習 list 與 dict 常用操作
+2026-12-26,Python,Functions,60,88,5,3,練習裝飾器與參數解包，分數進步
+2026-12-28,Statistics,Regression,90,64,3,4,重做迴歸殘差例題，有比較理解
+2026-12-29,Algorithms,Sorting,70,72,4,4,比較 QuickSort 與 MergeSort 複雜度

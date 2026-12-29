@@ -1,0 +1,19 @@
+{
+  "username": "Learner",
+  "default_daily_minutes": 90,
+  "max_session_minutes": 30,
+  "break_minutes": 10,
+  "daily_start_time": "19:00",
+  "preferred_weekdays": [
+    0,
+    1,
+    2,
+    3,
+    4
+  ],
+  "target_subjects": [
+    "English",
+    "Python",
+    "Statistics"
+  ]
+}
